@@ -46,6 +46,9 @@
     <PropertyGroup Condition="'$(Stable)' == 'true'">
         <DefineConstants>$(DefineConstants);WKA_STABLE</DefineConstants>
     </PropertyGroup>
+    <PropertyGroup Condition="'$(WkTraceRouteStart)' == 'true'">
+        <DefineConstants>$(DefineConstants);WK_TRACE_ROUTE_START</DefineConstants>
+    </PropertyGroup>
 
     <ItemGroup Condition="'$(Stable)' == 'true'">
         <Compile Remove="BM\Diag\RouteRecorder.cs" />

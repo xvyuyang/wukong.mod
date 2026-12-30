@@ -141,6 +141,27 @@ CheckKey("Y","kb.speak.vitals");
 CheckKey("Enter","kb.world.lock");
 CheckKey("Enter","kb.lock.teleport",shift:true);
 CheckKey("Enter",null,shift:true,scene:BindingContext.ModSettings);
+var directions = new[] { ("Up", "kb.menu.story"), ("Left", "kb.scan.building"), ("Right", "kb.scan.interact") };
+foreach (var (_, id) in directions)
+{
+    Check(ModBindingCore.ClaimForDispatch(id, BindingDevice.Gamepad), id);
+    ModBindingCore.SetHandler(id, pad => { fired.Add(id); return true; });
+}
+long time = 1000;
+foreach (var scene in new[] { BindingContext.World, BindingContext.ConfirmPage, BindingContext.World })
+{
+    foreach (var (button, id) in directions)
+    {
+        fired.Clear();
+        ModBindingCore.OnGamepadButton(button, true, time, scene);
+        time += button == "Up" ? 600 : 80;
+        ModBindingCore.OnGamepadHeartbeat(time, scene);
+        ModBindingCore.OnGamepadButton(button, false, time + 1, scene);
+        Check(scene == BindingContext.World ? fired.SequenceEqual(new[] { id }) : fired.Count == 0,
+            $"Unexpected D-pad action: {button} in {scene}");
+        time += 1000;
+    }
+}
 Check(!ModBindingCore.Actions.Any(x => x.DefaultKeyboard?.Key is "E" or "G"), "E 仅由固定确认入口分发，G 不再绑定重复动作");
 ModBindingCore.Stop();
 

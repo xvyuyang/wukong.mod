@@ -160,49 +160,54 @@ internal sealed class WorldTargetReader : IDisposable
         if (_spoken == id) CancelSpeech();
     }
 
-    internal NearbyTarget? Observe(AActor actor, bool registeredStation = false)
+    internal NearbyTarget? Observe(AActor actor, bool registeredStation = false, RouteStartTrace? trace = null)
     {
         if (ReferenceEquals(actor, null) || Player is not WorldPoint player || Pawn == null ||
-            _reader.Labels is not { } text || ReferenceEquals(actor, Pawn)) return null;
+            _reader.Labels is not { } text || ReferenceEquals(actor, Pawn))
+        { trace?.Mark("目标或角色上下文无效"); return null; }
         _instances.TryGetValue(actor, out var previous);
         try
         {
             if (actor.IsDestroyed || actor.IsActorBeingDestroyed() || !ReferenceEquals(actor.World, _world))
             {
+                trace?.Mark("目标正在销毁或不在当前世界");
                 if (previous != null) Unloaded(previous.Id);
                 return null;
             }
             var point = Location(actor);
             if (actor.Hidden)
             {
+                trace?.Mark("目标隐藏");
                 if (previous != null && actor is BGUCharacterCS unit && BGUFunctionLibraryCS.BGUIsUnitDead(unit))
                     Targets.Remove(previous.Id);
                 else if (previous != null) Unloaded(previous.Id);
                 return null;
             }
-            if (!point.Valid ||
-                (!registeredStation && point.DistanceTo(player) > Targets.Range &&
-                    (previous == null || !Targets.Pinned(previous.Id))) ||
-                !WorldTargetReaderData.Describe(actor, Pawn, text, out var category, out var kind, out var name,
-                    out var distance, out var available, out var details, out var missingItem))
+            if (!point.Valid) trace?.Mark("目标位置无效");
+            else if (!registeredStation && point.DistanceTo(player) > Targets.Range &&
+                (previous == null || !Targets.Pinned(previous.Id)))
+                trace?.Mark($"超出范围 {point.DistanceTo(player):F1}/{Targets.Range:F1}米");
+            else if (WorldTargetReaderData.Describe(actor, Pawn, text, out var category, out var kind, out var name,
+                    out var distance, out var available, out var details, out var missingItem, trace))
             {
-                if (previous != null) Targets.Remove(previous.Id);
-                return null;
+                var id = previous?.Id ?? new NearbyId(Targets.Scene, actor.GetPathName(), ++_generation);
+                var target = Targets.Observe(id, name, point, category, kind, distance, available, details, missingItem);
+                if (target == null) { trace?.Mark("目标名称、标识或代次无效"); return null; }
+                if (previous == null)
+                {
+                    previous = new Entry(id, actor);
+                    _instances.Add(actor, previous);
+                    _live.Add(id, previous);
+                }
+                return target;
             }
-            var id = previous?.Id ?? new NearbyId(Targets.Scene, actor.GetPathName(), ++_generation);
-            var target = Targets.Observe(id, name, point, category, kind, distance, available, details, missingItem);
-            if (target == null) return null;
-            if (previous == null)
-            {
-                previous = new Entry(id, actor);
-                _instances.Add(actor, previous);
-                _live.Add(id, previous);
-            }
-            return target;
+            if (previous != null) Targets.Remove(previous.Id);
+            return null;
         }
         catch (Exception error)
         {
             if (previous != null) Targets.Remove(previous.Id);
+            trace?.Mark("读取异常 " + error.GetType().Name);
             _errors.Fault("exploration.actor", error);
             return null;
         }
@@ -213,11 +218,14 @@ internal sealed class WorldTargetReader : IDisposable
         if (target != null && _live.TryGetValue(target.Id, out var entry)) Observe(entry.Actor);
     }
 
-    public bool TryGetActor(NearbyId id, out AActor? actor)
+    public bool TryGetActor(NearbyId id, out AActor? actor, RouteStartTrace? trace = null)
     {
         actor = null;
         if (_disposed || !FThreading.IsInGameThread() || id.Scene != Targets.Scene ||
-            !_live.TryGetValue(id, out var entry) || Observe(entry.Actor)?.Id != id) return false;
+            !_live.TryGetValue(id, out var entry))
+        { trace?.Mark("目标已离开本场景或登记消失"); return false; }
+        trace?.Mark("目标实例已变化");
+        if (Observe(entry.Actor, trace: trace)?.Id != id) return false;
         actor = entry.Actor;
         return true;
     }

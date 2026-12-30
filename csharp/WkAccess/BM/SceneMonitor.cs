@@ -433,6 +433,7 @@ public static partial class SceneMonitor
         if (LoadingLocked)
         {
             GameState.SetPageActive(pageId, active);
+            if (!active) ConfirmSpeaker.NotifyPageClosed((EnPageID)pageId);
             return;
         }
         if (active)

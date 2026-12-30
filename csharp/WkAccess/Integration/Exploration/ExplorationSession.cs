@@ -71,24 +71,30 @@ internal sealed partial class ExplorationSession : IDisposable
 
     // A confirm/close key can arrive before the next frame. Re-read the live
     // player, without ticking an old route, moving or consuming a menu request.
-    internal bool PrepareInput(long now)
+    internal bool PrepareInput(long now, RouteStartTrace? trace = null)
     {
-        if (!CanReadWorld || !_reader.Ready || !FThreading.IsInGameThread() || !_allowed()) return false;
+        if (!CanReadWorld || !_reader.Ready || !FThreading.IsInGameThread() || !_allowed())
+        { trace?.Mark("探索会话不可读"); return false; }
         if (_live && _world.Player != null && _reader.Stations.Visit != null) return true;
         Targets.Range = _reader.Choices["scan.radius"];
         Targets.IncludeAnimals = _reader.Choices.Enabled("scan.animals");
         _world.Tick(now);
-        if (_world.Player == null) return false;
+        if (_world.Player == null) { trace?.Mark("缺少角色位置"); return false; }
         _reader.Stations.Ready(Targets.Scene);
         _live = true;
         return true;
     }
 
-    internal bool BindTarget(AActor actor)
+    internal bool BindTarget(AActor actor, RouteStartTrace? trace = null)
     {
-        if (!_live || !_allowed() || !FThreading.IsInGameThread() || actor.IsDestroyed) return false;
-        var target = _world.Observe(actor);
-        return target != null && Targets.Select(target, Combat);
+        if (!_live || !_allowed() || !FThreading.IsInGameThread())
+        { trace?.Mark("会话或输入状态已变化"); return false; }
+        if (actor.IsDestroyed) { trace?.Mark("目标已销毁"); return false; }
+        var target = _world.Observe(actor, trace: trace);
+        if (target == null) return false;
+        if (Targets.Select(target, Combat)) return true;
+        trace?.Mark("角色未定位或目标登记已变化");
+        return false;
     }
 
     internal double? SelectedWalkingDistance(AActor actor)
@@ -153,11 +159,14 @@ internal sealed partial class ExplorationSession : IDisposable
         return handled;
     }
 
-    internal bool Execute(ExplorationAction action)
+    internal bool Execute(ExplorationAction action, RouteStartTrace? trace = null)
     {
         if (!CanReadWorld || !_live || !FThreading.IsInGameThread() || !_allowed() ||
-            _reader.Labels is not { } text || _world.Player is not WorldPoint player) return false;
+            _reader.Labels is not { } text || _world.Player is not WorldPoint player)
+        { trace?.Mark("会话、输入或角色已变化"); return false; }
         var target = Targets.Navigation;
+        if (_repeats.Held && action is ExplorationAction.Heading or ExplorationAction.Status or ExplorationAction.Walk)
+            return Say("route.loop");
         // A refresh retains the preceding row until the new selection has been resolved.
         var selected = Targets.Selected;
         switch (action)
@@ -177,9 +186,12 @@ internal sealed partial class ExplorationSession : IDisposable
                     _access.RequestRemote(selected.Id)));
             case ExplorationAction.Navigate:
                 // The lock action already owns the spoken result.
-                if (selected == null || !_world.TryGetActor(selected.Id, out _)) return false;
+                if (selected == null) { trace?.Mark("无选中目标"); return false; }
+                if (!_world.TryGetActor(selected.Id, out _, trace)) return false;
                 CancelDirections();
-                return StartWalking(selected);
+                if (StartWalking(selected)) return true;
+                trace?.Mark("创建路线时目标已移除");
+                return false;
         }
         bool heading = action == ExplorationAction.Heading;
         if (heading || action == ExplorationAction.Status) CancelProgress();
@@ -206,6 +218,7 @@ internal sealed partial class ExplorationSession : IDisposable
         switch (action)
         {
             case ExplorationAction.Refresh:
+                _repeats = default;
                 bool checking = _query.Checking(target);
                 _spokenRoute = null;
                 if (!checking) Withdraw();
@@ -328,6 +341,7 @@ internal sealed partial class ExplorationSession : IDisposable
             }
             _combatPaused = false;
             if (_segments != null && _restoreControl && _route != null) return;
+            if (_repeats.Held) return;
             if (_autoLeg != null && _autoLeg == _route && Targets.Navigation is { } automatic)
             {
                 _autoLeg = null;
@@ -367,6 +381,7 @@ internal sealed partial class ExplorationSession : IDisposable
     private long _jumpCheckedAt;
     private bool _combatPaused;
     private bool _warnedUnsafe;
+    private RouteRepeatGuard _repeats;
     private long? _floorMissingSince;
     private string _probeReason = "";
     private WalkBlock _probeBlock;
@@ -387,6 +402,16 @@ internal sealed partial class ExplorationSession : IDisposable
         });
         return sent;
     }
+    private void HoldRepeatedRoute(long now, WorldPoint feet, RouteFollower? follow)
+    {
+        _query.TraceChange(now, follow?.Circling == true ? "绕同一引导点，暂停引导" : "重复受阻或折返，暂停引导", follow, feet);
+        _autoJourney = false;
+        _autoLeg = null;
+        Withdraw();
+        _sound.Stop();
+        Post(SpeechPriority.Urgent, "route.loop", Array.Empty<object>());
+    }
+
     private void Guide(long now, double delta, NearbyTarget target, object route, WorldPoint player, RouteOptions options)
     {
         if (_objective != null && (!_world.TryGetActor(target.Id,out var actor) || actor == null ||
@@ -398,6 +423,13 @@ internal sealed partial class ExplorationSession : IDisposable
         if (_trackedLocal != null && _query.CurrentPath is { } path && _query.Current(target))
             _trackedLocal.Remember(path);
         var follow = _query.Follower;
+        // Count only a completed, rejected search, never a waiting frame,
+        // an unavailable interaction or a query invalidated by movement.
+        if (_query.BlockedThisStep is WorldPoint blocked && _repeats.Reject(blocked, false))
+        {
+            HoldRepeatedRoute(now, blocked, null);
+            return;
+        }
         if (follow == null || !NativeWalkQuery.TryGuideFloor(out var feet, out var floor))
         {
             if (_walkRoute != null && (target.MissingItem || _walking.Active || _query.Failed || follow != null)) StopWalk(true);
@@ -545,6 +577,11 @@ internal sealed partial class ExplorationSession : IDisposable
                 _query.TraceChange(now, "收回输入，下一帧复测原受阻点，" + floor.Reason, follow, feet, true);
                 return;
             }
+            if (_repeats.Reject(feet, follow.Circling))
+            {
+                HoldRepeatedRoute(now, feet, follow);
+                return;
+            }
             _query.TraceChange(now, follow.UnsafeStep ? floor.Reason :
                 state == RouteProgress.ClearlyOffRoute ? "偏离路线" : "当前位置未接回相邻路段", follow, feet);
             if (WalkRepair.CanRetry(follow.UnsafeStep, floor.Obstruction) && RepairWalk(now,feet)) return;
@@ -568,6 +605,7 @@ internal sealed partial class ExplorationSession : IDisposable
         }
 
         _warnedUnsafe = false;
+        _repeats.Progress(feet);
         _query.ReportProgress(target);
         var steer = follow.NextSample ?? next;
         _guide.Follow(feet, steer, follow.Grade, Yaw, options.Enabled("route.sonar"));
@@ -631,6 +669,7 @@ internal sealed partial class ExplorationSession : IDisposable
 
     private void Stop(bool arrived = false)
     {
+        _repeats = default;
         _failCue = _atLastStand = false;
         _trackedLocal = _waitingLocal = null;
         _oldQuery = null;

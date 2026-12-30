@@ -65,7 +65,16 @@ internal static class Journey
     static bool Visible() => WorldReady && GameWindow.IsForeground() &&
         !SettingsMenu.IsOpen && !ReviewMode.IsOpen && !PageHelpAction.IsOpen && !PlayerAttrMenu.IsOpen &&
         !CgSpeaker.IsInCg && NavMenu.CurrentMode == NavMenu.Mode.Idle;
-    static bool Allowed() => Visible() && !GameState.IsTutorialMap && MenuGate.CanOpenInBattle(out _);
+    static bool Allowed() => CheckInput(null);
+
+    static bool CheckInput(RouteStartTrace? trace)
+    {
+        if (!Visible()) { trace?.Mark("前台、菜单或过场限制"); return false; }
+        if (GameState.IsTutorialMap) { trace?.Mark("教学场景"); return false; }
+        if (MenuGate.CanOpenInBattle(out var why)) return true;
+        trace?.Mark(why);
+        return false;
+    }
 
     private static TimeSpan GameDelta()
     {
@@ -193,13 +202,16 @@ internal static class Journey
     internal static bool NavigateMap() => CanReadMap() && _atlas?.Navigate() == true;
     internal static bool Initialized => _session != null && _frame != null;
 
-    private static ExplorationSession? ForInput()
+    private static ExplorationSession? ForInput(RouteStartTrace? trace = null)
     {
         var s = _session;
-        if (s == null || !WorldReady || !FThreading.IsInGameThread() || !Allowed() || GameDelta() <= TimeSpan.Zero)
-            return null;
+        if (s == null) { trace?.Mark("探索会话未创建"); return null; }
+        if (!WorldReady) { trace?.Mark("世界未就绪"); return null; }
+        if (!FThreading.IsInGameThread()) { trace?.Mark("非游戏线程"); return null; }
+        if (!CheckInput(trace)) return null;
+        if (GameDelta() <= TimeSpan.Zero) { trace?.Mark("游戏暂停、加载或时间未推进"); return null; }
         _hadWorld = true;
-        return s.PrepareInput(MonotonicClock.SharedNow) ? s : null;
+        return s.PrepareInput(MonotonicClock.SharedNow, trace) ? s : null;
     }
 
     internal static StationMenu? OpenMenu()
@@ -251,10 +263,16 @@ internal static class Journey
             ? _session?.SelectedWalkingDistance(actor) : null;
 
     internal static bool Location() => ForInput()?.Execute(ExplorationAction.Location) == true;
-    internal static bool Begin(AActor? actor)
+    internal static bool Begin(AActor? actor, RouteStartTrace? trace = null)
     {
-        if (actor == null || ForInput() is not { } s || !s.BindTarget(actor)) return false;
-        return s.Execute(ExplorationAction.Navigate) && s.Navigating;
+        if (actor == null || ForInput(trace) is not { } s) return false;
+        if (trace != null) trace.Phase = "绑定目标";
+        if (!s.BindTarget(actor, trace)) return false;
+        if (trace != null) trace.Phase = "复核目标";
+        if (!s.Execute(ExplorationAction.Navigate, trace)) return false;
+        if (s.Navigating) return true;
+        trace?.Mark("启动后未持有路线");
+        return false;
     }
     internal static bool Remote(AActor actor) => ForInput() is { } s &&
         s.BindTarget(actor) && s.CanCollect && s.Execute(ExplorationAction.Remote);

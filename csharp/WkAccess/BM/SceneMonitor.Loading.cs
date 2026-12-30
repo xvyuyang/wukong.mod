@@ -71,12 +71,15 @@ public static partial class SceneMonitor
     private static void ReleasePageInput()
     {
         H_FocusEnter.ForgetPending();
+        Guard("释放旧确认框", ConfirmSpeaker.BeginLoading);
         Guard("断开行囊分类", BagSubTabAnnouncer.Unbind);
         Guard("断开角色页签", BagTabAnnouncer.Unbind);
     }
 
     private static void ResumePageInput()
     {
+        Guard("核对输入页面", EnvironmentScanSpeaker.RecheckInputPages);
+        Guard("恢复确认框", ConfirmSpeaker.EndLoading);
         Guard("恢复角色页签", BagTabAnnouncer.TryInit);
         Guard("恢复当前焦点", H_FocusEnter.Resume);
     }
@@ -124,8 +127,8 @@ public static partial class SceneMonitor
                     TryInitGSG();
                     Guard("恢复界面事件", PopupSpeaker.EndLoading);
                     GamepadScheme.RefreshNow();
-                    StartupAccessAnnouncer.ResumeTitle();
                     ResumePageInput();
+                    StartupAccessAnnouncer.ResumeTitle();
                     A11yLog.Info("[加载保护] 已交还标题和菜单操作");
                 }
                 return;

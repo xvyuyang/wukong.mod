@@ -49,9 +49,64 @@ internal static class SteeringChecks
             ahead.DistanceTo(side) <= RouteFollower.LiveReach, "steering led back to the old origin");
         Console.WriteLine($"Steering: {count} straight runs and 6 corners reached the interaction radius.");
         BlockedShortcut();
+        TightTurn();
+        RepeatedFailures();
         SideApproach(path, bend);
         GateRecovery();
         Gate();
+    }
+
+    private static void TightTurn()
+    {
+        // Synthetic tight bend from the original 10-second orbit reproduction.
+        var points = new List<WorldPoint> { default, new(.275,0,0), new(.55,0,0) };
+        for (int j=1;j<=30;j++) points.Add(new(.55,.35*j,0));
+        var path = RoutePlanner.Native(51,new[] {points.ToArray()});
+        foreach (int hz in new[] {30,60,120}) Travel(path,hz,-116.6,5,default,false);
+        foreach (var mode in new[] {"clear","wall","another floor","no exit","automatic"})
+        {
+            var f = new RouteFollower(path);
+            var feet = new WorldPoint(.55,.55,mode=="another floor"?1:0);
+            bool Clear(WorldPoint p) => mode switch {
+                "wall" => p.Y > 0,
+                "no exit" => p.Y == 0,
+                _ => true
+            };
+            f.Update(default,false,true,0,_=>true);
+            f.Update(feet,false,true,10,Clear,mode=="automatic"?null:_=>null);
+            Require((f.CurrentPoint>1)==(mode=="clear"),"invalid exit recovery "+mode);
+        }
+
+        // No distinct exit to join. Do not keep steering around the same point.
+        var loop = new RouteFollower(RoutePlanner.Native(51,new[] {new[] {new WorldPoint(-.6,0,0),default}}));
+        for (int n=0;n<=36 && !loop.Replan;n++)
+        {
+            double angle=n*Math.PI/18;
+            loop.Update(new(.6*Math.Cos(angle),.6*Math.Sin(angle),0),false,true,n*16,_=>true,_=>null);
+        }
+        Require(loop.Replan && loop.Circling && loop.NextSample==null && loop.Next==null,
+            "manual orbit retained a cue");
+    }
+
+    private static void RepeatedFailures()
+    {
+        var guard = new RouteRepeatGuard();
+        // Measured positions at consecutive rejected first segments, 22:02:45–52.
+        WorldPoint a=new(-601.01,210.52,-21.28), b=new(-599.86,209.66,-21.48);
+        WorldPoint c=new(-601.00,210.51,-21.28), d=new(-599.91,209.69,-21.47);
+        Require(!guard.Reject(a,false) && !guard.Reject(b,false) && !guard.Reject(c,false) &&
+            guard.Reject(d,false) && guard.Held,"alternating obstruction did not pause");
+        guard=default;
+        Require(!guard.Held && !guard.Reject(a,false) && !guard.Reject(b,false) &&
+            !guard.Reject(c,false) && !guard.Reject(new(d.X,d.Y,d.Z+3),false),"merged different floors");
+        guard=default;
+        Require(!guard.Reject(a,false) && !guard.Reject(c,false),"first retry blocked");
+        guard.Progress(new(a.X+10,a.Y,a.Z));
+        Require(!guard.Reject(a,false) && !guard.Reject(c,false) && guard.Reject(a,false),
+            "stale failure or unbounded retry");
+        guard=default;
+        Require(guard.Reject(b,true) && guard.Held,"orbit not held");
+        Console.WriteLine("Tight bend, blocked exit, orbit, repeated obstruction and logged A-B-A-B passed.");
     }
 
     private static void GateRecovery()

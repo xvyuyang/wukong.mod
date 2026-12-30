@@ -32,6 +32,7 @@ internal sealed partial class ExplorationSession
     {
         if (!Targets.StartNavigation(target.Id)) return false;
 
+        _repeats = default;
         _stationAnchor = anchor;
         _locked = target.Id;
         _trackedLocal = _segments == null && !anchor ? CaptureLocal(target) : null;

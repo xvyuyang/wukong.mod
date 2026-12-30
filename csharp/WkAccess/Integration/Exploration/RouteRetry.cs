@@ -2,6 +2,34 @@ using WkAccess.Core.Navigation;
 
 namespace WkAccess.Core.Exploration;
 
+// Retained across replacement paths for this leg only. Record actual rejected
+// positions, never every plan or the number of frames spent standing still.
+internal struct RouteRepeatGuard
+{
+    private WorldPoint? _first, _second, _last;
+    internal bool Held { get; private set; }
+
+    internal void Progress(WorldPoint feet)
+    {
+        if (!Held && _last is WorldPoint previous && previous.DistanceTo(feet) > RouteFollower.SearchDrift)
+            this = default;
+    }
+
+    internal bool Reject(WorldPoint feet, bool circling)
+    {
+        if (Held) return true;
+        Progress(feet);
+        // Four failures alternating between two spots, or three at one spot.
+        // Measure in 3D so overlapping floors cannot complete a pair.
+        if (circling || (_second is WorldPoint b && _last is WorldPoint c &&
+            b.DistanceTo(feet) <= .45 && (c.DistanceTo(feet) <= .45 ||
+            (_first is WorldPoint a && a.DistanceTo(c) <= .45 && b.DistanceTo(c) >= .8))))
+            return Held = true;
+        (_first, _second, _last) = (_second, _last, feet);
+        return false;
+    }
+}
+
 // Only an active route owns this state. No timer, scan or actor reference.
 internal struct RouteRetry
 {

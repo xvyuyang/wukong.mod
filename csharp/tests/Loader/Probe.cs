@@ -335,6 +335,10 @@ internal static class Probe
             press("F1", "StoryMenu", false, false, "kb.ui.help");
             press("F1", "World", false, false, null);
             press("F1", "ConfirmPage", false, false, null);
+            press("F2", "ConfirmPage", false, false, null);
+            press("F3", "ConfirmPage", false, false, null);
+            press("F2", "World", false, false, "kb.menu.story");
+            press("F3", "World", false, false, "kb.menu.settings");
             press("Apostrophe", "World", false, false, "kb.route.face");
             press("LeftBracket", "World", false, false, "kb.route.walk");
             press("LeftBracket", "StoryMenu", false, false, null);
@@ -528,6 +532,54 @@ internal static class Probe
         Console.WriteLine("Native settings show/teardown, delayed callbacks and combat frame ownership passed.");
     }
 
+    private static void CheckConfirmTravel(Assembly assembly, Type monitor)
+    {
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+        var dialog = assembly.GetType("WkAccess.BM.UI.ConfirmSpeaker", true);
+        var pages = assembly.GetType("WkAccess.BM.GameState", true);
+        var active = monitor.GetMethod("OnEvtUIActived", flags);
+        var release = monitor.GetMethod("ReleasePageInput", flags);
+        var handling = dialog.GetField("_handling", flags);
+        var owner = dialog.GetField("_boundPageId", flags);
+        var ticket = dialog.GetField("_watchTicket", flags);
+        var binding = dialog.GetField("_binding", flags);
+        var built = dialog.GetMethod("NotifyPageBuilt", flags);
+        var deferred = dialog.GetField("_checkAfterLoading", flags);
+        var blank = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(
+            built.GetParameters()[0].ParameterType.Assembly.GetType("B1UI.GSUI.UIConfirm", true));
+        deferred.SetValue(null, false);
+        built.Invoke(null, new[] { blank });
+        dialog.GetMethod("Tick", flags).Invoke(null, null);
+        if (!(bool)deferred.GetValue(null) || (bool)handling.GetValue(null) ||
+            binding.GetValue(null) != null || ticket.GetValue(null) != null ||
+            (bool)dialog.GetField("_announced", flags).GetValue(null))
+            throw new InvalidOperationException("Confirm constructed during loading was not deferred");
+        foreach (int id in new[] { 27, 28, 86, 97 })
+        {
+            // Travel can start before UIConfirm requests BackLayer. No close is guaranteed.
+            active.Invoke(null, new object[] { id, true });
+            owner.SetValue(null, id);
+            handling.SetValue(null, true);
+            ticket.SetValue(null, new object());
+            binding.SetValue(null, new object());
+            release.Invoke(null, null);
+            if ((bool)handling.GetValue(null) || (int)owner.GetValue(null) != -1 ||
+                ticket.GetValue(null) != null || binding.GetValue(null) != null ||
+                (bool)pages.GetMethod("IsPageOpen", flags).Invoke(null, new object[] { id }))
+                throw new InvalidOperationException("Confirm survived map change: " + id);
+
+            // A different dialog closing during loading must not dismiss the new one.
+            active.Invoke(null, new object[] { id, true });
+            owner.SetValue(null, id);
+            handling.SetValue(null, true);
+            active.Invoke(null, new object[] { id == 27 ? 28 : 27, false });
+            if (!(bool)handling.GetValue(null)) throw new InvalidOperationException("Wrong dialog closed");
+            active.Invoke(null, new object[] { id, false });
+            if ((bool)handling.GetValue(null)) throw new InvalidOperationException("Missed close during loading");
+        }
+        Console.WriteLine("Confirm travel: missing close, wrong page and close under loading passed.");
+    }
+
     private static void CheckLoading(Assembly assembly)
     {
         const BindingFlags inst = BindingFlags.NonPublic | BindingFlags.Instance;
@@ -577,6 +629,7 @@ internal static class Probe
         {
             if (!(bool)input.GetProperty("Loading", stat).GetValue(null))
                 throw new InvalidOperationException("Startup did not lock input");
+            CheckConfirmTravel(assembly, monitor);
             var focus = assembly.GetType("WkAccess.A11yMod.Patches.H_FocusEnter", true);
             var pending = focus.GetField("_pending", stat);
             var tab = assembly.GetType("WkAccess.BM.UI.BagTabAnnouncer", true);

@@ -186,6 +186,14 @@ public static class EnvironmentScanSpeaker
         return true;
     }
 
+    // A travel can destroy the settings page without sending its normal close event.
+    // Only recheck recorded blockers once, after the new UI has been handed back.
+    internal static void RecheckInputPages()
+    {
+        foreach (int id in GameState.VisiblePages)
+            if (BlockingPages.Contains(id)) SceneMonitor.RecheckPageShowing(id);
+    }
+
     /// <summary>是否有输入型页面打开（菜单/背包等，扫描与按键拦截均需检查）。</summary>
     public static bool IsInputPageBlocked()
     {

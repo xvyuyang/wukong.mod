@@ -1,5 +1,6 @@
 using WkAccess.A11y;
 using WkAccess.Integration;
+using WkAccess.Exploration;
 
 namespace WkAccess.BM.Navigation;
 
@@ -14,12 +15,13 @@ internal static class RouteFollower
     public static void StartFollowTo(NavMenu.NavPoint point)
     {
         Stop();
-        if (Journey.Begin(point.Actor))
+        var trace = RouteStartTrace.Create();
+        if (Journey.Begin(point.Actor, trace))
         {
             CurrentOwner = point;
             A11yLog.Info($"[导航] 已开始规划路线，目标={point.Name}");
         }
-        else A11yLog.Warning($"[导航] 未能开始规划，目标={point.Name}，探索已启动={Journey.Initialized}");
+        else A11yLog.Warning($"[导航] 未能开始规划，目标={point.Name}，探索已启动={Journey.Initialized}{trace?.Failure(point.Name)}");
     }
 
     public static void Finished(bool arrived)

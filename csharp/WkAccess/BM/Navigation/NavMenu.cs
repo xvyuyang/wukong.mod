@@ -360,6 +360,7 @@ public static partial class NavMenu
             Speak(ReferenceEquals(RouteFollower.CurrentOwner, _landmarkLock) && _landmarkLock != null
                 ? "强行锁定成功" : "已锁定，导航未启动");
         }
+        else Speak(Integration.Catalog.Labels["route.rescan"]);
     }
 
     /// <summary>回车：锁定/解锁"刚扫到的可交互物"（<see cref="EnvironmentScanner.LastSpokenInteract"/>）。
@@ -396,7 +397,7 @@ public static partial class NavMenu
         {
             // 到这里的失败只有一种：扫描到的那一刻还在、装锁那一刻已经消失了（LockInteract 里判的）
             A11yLog.Info($"[NavMenu] 回车锁交互物失败: {t.Name} 已消失");
-            Speak("目标已消失");
+            Speak(Integration.Catalog.Labels["route.rescan"]);
         }
     }
 
@@ -423,6 +424,11 @@ public static partial class NavMenu
         if (t == null)
         {
             if (speak) Speak("没有可锁定的建筑");
+            return false;
+        }
+        if (t.Actor == null || !EnvironmentScanner.VisibleTarget(t.Actor))
+        {
+            if (speak) Speak(Integration.Catalog.Labels["route.rescan"]);
             return false;
         }
         _landmarkLock = new NavPoint
@@ -553,9 +559,9 @@ public static partial class NavMenu
             return false;
         }
         var actor = t.Actor;
-        if (actor != null && actor.IsDestroyed)
+        if (actor == null || !EnvironmentScanner.VisibleTarget(actor))
         {
-            if (speak) Speak("目标已消失");
+            if (speak) Speak(Integration.Catalog.Labels["route.rescan"]);
             return false;
         }
         var lockPoint = new NavPoint

@@ -125,8 +125,9 @@ internal static class WorldTargetReaderData
 
     public static bool Describe(AActor actor, AActor player, IReadOnlyDictionary<string, string> text,
         out NearbyCategory category, out NearbyKind kind, out string name, out double? distance,
-        out bool available, out string details, out bool missingItem)
+        out bool available, out string details, out bool missingItem, RouteStartTrace? trace = null)
     {
+        trace?.Mark("目标类别或当前状态不支持导航");
         category = NearbyCategory.Interaction;
         kind = NearbyKind.Other;
         name = details = "";
@@ -168,10 +169,18 @@ internal static class WorldTargetReaderData
         }
         var interaction = BGU_DataUtil.GetReadOnlyData<BUC_InteractData>(actor);
         var descriptor = Value(interaction, "InteractiveUnitCommDesc");
-        if (interaction == null || descriptor == null || interaction.InteractiveUnitID <= 0 ||
-            Value(interaction, "InteractUnitState")?.ToString() != "BeforeActive") return false;
+        if (interaction == null) { trace?.Mark("无交互数据"); return false; }
+        if (descriptor == null) { trace?.Mark("无交互配置"); return false; }
+        if (interaction.InteractiveUnitID <= 0) { trace?.Mark("交互编号无效"); return false; }
+        var state = Value(interaction, "InteractUnitState")?.ToString();
+        if (state != "BeforeActive")
+        {
+            trace?.Mark($"交互状态={state ?? "未读取"}，要求=BeforeActive");
+            return false;
+        }
         var type = Value(descriptor, "InteractType")?.ToString();
-        if (type is null or "None" or "EnumMax" or "NotForPlayer") return false;
+        if (type is null or "None" or "EnumMax" or "NotForPlayer")
+        { trace?.Mark($"交互类型={type ?? "未读取"}"); return false; }
         details = Word(interaction.InteractTipOverride);
         if (Value(descriptor, "InteractDistance") is float cm && cm > 0 && !float.IsInfinity(cm)) distance = cm / 100d;
         // BUS_InteractCompImpl.UpdateItemRequireCondition refreshes this flag from the

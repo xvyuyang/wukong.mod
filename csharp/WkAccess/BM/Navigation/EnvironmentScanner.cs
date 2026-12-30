@@ -135,6 +135,10 @@ public static class EnvironmentScanner
         return _lastInteract;
     }
 
+    // Both the live interaction list and the scene cache can retain hidden actors.
+    internal static bool VisibleTarget(AActor actor) =>
+        !actor.IsDestroyed && !actor.IsActorBeingDestroyed() && !actor.Hidden;
+
     static List<ScanTarget> CollectInteractables()
     {
         var result = new List<ScanTarget>();
@@ -158,7 +162,7 @@ public static class EnvironmentScanner
             {
                 try
                 {
-                    if (actor == null || actor.IsDestroyed) continue;
+                    if (actor == null || !VisibleTarget(actor)) continue;
                     // 土地庙由左键导航负责，交互物扫描不再重复播报
                     if (actor as BGURebirthPointBase != null) continue;
                     var pos = actor.GetActorLocation();
@@ -186,7 +190,7 @@ public static class EnvironmentScanner
             {
                 try
                 {
-                    if (actor == null || actor.IsDestroyed || seen.Contains(actor)) continue;
+                    if (actor == null || seen.Contains(actor) || !VisibleTarget(actor)) continue;
                     if (actor as BGURebirthPointBase != null) continue;   // 土地庙归左键导航
                     var pos = actor.GetActorLocation();
                     var dist = HorizontalDistance(playerPos.Value, pos);
@@ -218,7 +222,7 @@ public static class EnvironmentScanner
                         try
                         {
                             var actor = entry.Key as AActor;
-                            if (actor == null || actor.IsDestroyed || seen.Contains(actor)) continue;
+                            if (actor == null || seen.Contains(actor) || !VisibleTarget(actor)) continue;
                             if (actor as BGURebirthPointBase != null) continue;   // 土地庙归左键导航
                             var pos = actor.GetActorLocation();
                             var dist = HorizontalDistance(playerPos.Value, pos);
@@ -1040,7 +1044,7 @@ public static class EnvironmentScanner
             {
                 try
                 {
-                    if (actor == null || actor.IsDestroyed || seen.Contains(actor)) continue;
+                    if (actor == null || seen.Contains(actor) || !VisibleTarget(actor)) continue;
                     if (type != EInteractType.RebirthPoint && type != EInteractType.MeditationPoint) continue;
                     if (type == EInteractType.RebirthPoint && IsZhaoHunFan(actor)) continue;   // 招魂幡不报（同名双份）
                     var pos = actor.GetActorLocation();
@@ -1065,7 +1069,7 @@ public static class EnvironmentScanner
             {
                 try
                 {
-                    if (actor == null || actor.IsDestroyed || seen.Contains(actor)) continue;
+                    if (actor == null || seen.Contains(actor) || !VisibleTarget(actor)) continue;
                     if (IsZhaoHunFan(actor)) continue;   // 招魂幡不报（同名双份）
                     var pos = actor.GetActorLocation();
                     pos = ResolveBuildingPosition(actor, EInteractType.RebirthPoint, pos);

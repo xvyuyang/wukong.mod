@@ -39,6 +39,7 @@ internal sealed partial class NativeWalkQuery
     private readonly List<(FVector Floor,FVector End)> _seats = new();
     private int _nextNative;
     internal int NativeAttempts { get; private set; }
+    internal WorldPoint? BlockedOrigin { get; private set; }
     private int _noPath, _partial, _badEndpoints, _expanded;
     private string? _firstRejected;
     internal string RejectedPaths => Failure.Length == 0 || NativeAttempts == 0 ? "" :
@@ -263,6 +264,8 @@ internal sealed partial class NativeWalkQuery
                         _nextNative = _seats.Count;
                     }
                     if (_verified.Count != 0) return Finish(Current(b, allowMovingStart: !autoWalk));
+                    if (_seats.Count != 0 && _firstRejected != null)
+                        BlockedOrigin = Metres(b.Start.Floor);
                     return Fail(_seats.Count==0 ? "没有满足交互、视线和落脚要求的站位" : "候选通道均未通过通行检查");
                 }
                 if (!_walk.Advance(b))

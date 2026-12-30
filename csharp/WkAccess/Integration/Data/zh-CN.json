@@ -730,6 +730,8 @@
   "route.statusLeg": "本段全长{0:0.#}米",
   "route.heading": "{0}；{1:0.#}米",
   "route.noGuide": "暂无可用引导点",
+  "route.rescan": "目标已隐藏或消失，请重新扫描。",
+  "route.loop": "请停步。路线反复受阻或绕行，已暂停引导。调整位置后请重新查路。",
   "route.direct": "直线方位；{0}；{1:0.#}米",
   "route.turnLeft": "；{0:0.#}米后左转",
   "route.turnRight": "；{0:0.#}米后右转",

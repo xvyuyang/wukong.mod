@@ -85,6 +85,8 @@ public sealed class RouteFollower
     private long? _retestAt;
     private long _checkedAt;
     private WorldPoint _checkedFeet, _lastFeet;
+    private double _sweep;
+    internal bool Circling { get; private set; }
     public bool UnsafeStep { get; private set; }
     private RouteCue _spoken;
     public WorldPoint? Next { get; private set; }
@@ -142,6 +144,7 @@ public sealed class RouteFollower
     internal void Suspend()
     {
         _guidingBend = false;
+        _sweep = 0;
         _checkedIndex = -1;
         Next = NextSample = null;
         Remaining = ToNext = null;
@@ -217,9 +220,12 @@ public sealed class RouteFollower
         }
         int last = p.Count - 1;
         int previous = _index;
-        bool moved = State == RouteProgress.OnRoute && feet.DistanceTo(_lastFeet) > .001;
+        var priorFeet = _lastFeet;
+        bool moved = State == RouteProgress.OnRoute && feet.DistanceTo(priorFeet) > .001;
         _lastFeet = feet;
         ProjectWalk(feet, checkAhead != null && reconnect != null);
+        if (moved && previous == _index && reconnect != null && checkAhead != null)
+            RecoverWalkExit(feet, checkAhead);
         while (_index < last)
         {
             if (!ReachedSample(feet, last, atCorrectStand))
@@ -255,6 +261,21 @@ public sealed class RouteFollower
             return State = RouteProgress.Unknown;
         }
         WorldPoint a = p[_index], b = p[_index + 1];
+        // Accumulate signed travel around one unpassed point, not controller yaw.
+        // Ordinary turns and changes of direction cancel or reset this measurement.
+        if (previous != _index || State != RouteProgress.OnRoute || reconnect == null ||
+            _path.Segments[_index] != Passage.Walk || feet.HorizontalTo(b) < .2 ||
+            priorFeet.HorizontalTo(b) < .2 || priorFeet.DistanceTo(feet) > LiveReach)
+            _sweep = 0;
+        else if (b.BearingTo(priorFeet, 0) is double prior && b.BearingTo(feet, prior) is double change)
+        {
+            _sweep += change;
+            if (Math.Abs(_sweep) >= 300)
+            {
+                Circling = Replan = true;
+                return State = RouteProgress.Unknown;
+            }
+        }
         double dx = b.X - a.X, dy = b.Y - a.Y, dz = b.Z - a.Z;
         double dot = (feet.X - a.X) * dx + (feet.Y - a.Y) * dy + (feet.Z - a.Z) * dz;
         double t = Math.Max(0, Math.Min(1, dot / (dx * dx + dy * dy + dz * dz)));
@@ -439,6 +460,37 @@ public sealed class RouteFollower
                 Math.Abs(feet.Z - projected.Z) <= .28)
                 _index = i;
             break;
+        }
+    }
+
+    // A manual runner can already be on the exit of a tight turn. Only accept
+    // the first metre of that adjacent run, on the same floor, with a clear
+    // link to the corner and a clear forward step. Never cut through a barrier.
+    private void RecoverWalkExit(WorldPoint feet, Func<WorldPoint,bool> clear)
+    {
+        int via = _index + 1;
+        if (via >= _path.Segments.Count || _corner[_index] != via ||
+            _path.Segments[_index] != Passage.Walk || _path.Segments[via] != Passage.Walk) return;
+        var p = _path.Points;
+        var corner = p[via];
+        double gap = feet.DistanceTo(corner);
+        if (gap <= ArrivalRadius || gap > LiveReach || Math.Abs(feet.Z-corner.Z) > .2 ||
+            p[_index].BearingTo(corner,0) is not double yaw ||
+            corner.BearingTo(p[via+1],yaw) is not double turn || Math.Abs(turn) is < 40 or > 100) return;
+        for (int i = via; i < _corner[via] && i < via + 8; ++i)
+        {
+            var start = p[i];
+            var end = p[i+1];
+            if (!WalkSimulation.AcceptsStep(start,end,Passage.Walk) ||
+                corner.DistanceTo(start) > LiveReach) return;
+            double dx = end.X-start.X, dy = end.Y-start.Y;
+            double t = ((feet.X-start.X)*dx + (feet.Y-start.Y)*dy)/(dx*dx+dy*dy);
+            if (t >= 1) continue;
+            if (!(t >= 0)) return;
+            var projected = new WorldPoint(start.X+t*dx,start.Y+t*dy,start.Z+t*(end.Z-start.Z));
+            if (feet.DistanceTo(projected) <= .28 && feet.DistanceTo(end) <= LiveReach &&
+                clear(corner) && clear(end)) _index = i;
+            return;
         }
     }
 

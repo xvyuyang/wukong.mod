@@ -26,6 +26,7 @@ internal sealed class WalkPathQuery
     public RouteResult? CurrentPath { get; private set; }
     public bool Failed { get; private set; }
     public bool OriginMoved { get; private set; }
+    internal WorldPoint? BlockedThisStep { get; private set; }
     internal void InteractionSelected(NearbyId goal)
     {
         if (Failed) _retry.Selected(goal);
@@ -123,6 +124,7 @@ internal sealed class WalkPathQuery
 
     public void Tick(long now, bool autoWalk, NativeWalkQuery? prepared)
     {
+        BlockedThisStep = null;
         OriginMoved = false;
         // Don't start a second search on every half-metre stride. Allow the selected
         // object to be measured once the character has stopped moving.
@@ -196,6 +198,7 @@ internal sealed class WalkPathQuery
         else
         {
             Note(goal.Name+"，"+(query.Failure.Length==0 ? "路线或站位复核失败" : query.Failure), query);
+            BlockedThisStep = query.BlockedOrigin;
             Failed = true;
             _retry.Failed(now, _world.Player, goal.IsInteractable);
         }

@@ -176,9 +176,13 @@ public static class ConfirmSpeaker
     public static void NotifyPageActivated(EnPageID pageId)
     {
         var id = (int)pageId;
-        if (!IsConfirmPage(id)) return;
+        if (!IsConfirmPage(id) || SceneMonitor.LoadingLocked) return;
         A11yLog.Info($"[Confirm] 确认弹窗激活: {pageId} (ID={id})");
-        MaybeWatch();
+        // Pages built under the loading screen can become visible after release.
+        var page = FindConfirmPage(id);
+        if (page == null) return;
+        if (ReferenceEquals(page, _boundPage)) MaybeWatch();
+        else NotifyPageBuilt(page);
     }
 
     /// <summary>轮询兜底（SceneMonitor.OnTick 调用，2 秒一拍），管两条：
@@ -210,13 +214,14 @@ public static class ConfirmSpeaker
         System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
         | System.Reflection.BindingFlags.Instance;
 
-    // 2026-10-11 清理：这里原来还存了一份"当前订着的弹窗页实例"（_dlgPage），只写不读——
-    // 订/退订全都靠下面两个 prop 句柄就够（见 UnbindDialogProps），那份页面快照已删。
+    // The page array can contain hidden, cached dialogs alongside the live one.
+    static GSUIPage? _boundPage;
     static GSUIBiProp<FText>? _titleProp;
     static GSUIBiProp<FText>? _infoProp;
     static GSUIBiProp<FText>.ValueChangedHandler? _hDialogText;
     static object? _binding;
     static object? _watchTicket;
+    static bool _checkAfterLoading;
 
     /// <summary>页面构造钩子调用（<c>A11yMod\Patches\UIConfirm.cs</c> 挂 UIConfirm.OnUIPageConstructImpl）：
     /// 订这一页的题面 prop，并按当前值对账一次（值相等不发，不对账会漏"题面早就绑好了"那种）。
@@ -228,12 +233,18 @@ public static class ConfirmSpeaker
         try
         {
             if (page == null) return;
-            _boundPageId = (int)page.PageID;   // 退订时只认这一页（页 27/28/86/97 各是一个 id，见 NotifyPageClosed）
+            if (SceneMonitor.LoadingLocked)
+            {
+                _checkAfterLoading = true;
+                return;
+            }
             var ds = ReflectCache.FieldValue(page, "DataStore");
             var title = ds?.GetType().GetField("Title", _flags)?.GetValue(ds) as GSUIBiProp<FText>;
             var info = ds?.GetType().GetField("Info", _flags)?.GetValue(ds) as GSUIBiProp<FText>;
 
             UnbindDialogProps();
+            _boundPage = page;
+            _boundPageId = page.PageID;
             _titleProp = title;
             _infoProp = info;
             var binding = _binding = new object();
@@ -275,6 +286,13 @@ public static class ConfirmSpeaker
         // 只认"我正在管的那一页"关门：四个确认页各是一个 id，别页关门不该退掉本页的订阅
         // （2026-10-12：脏页 86/97 与页 27/28 是同一个 DSConfirm 家族，交叉很常见）。
         if (_boundPageId >= 0 && _boundPageId != (int)pageId) return;
+        ReleaseDialog();
+    }
+
+    static void ReleaseDialog()
+    {
+        // Invalidate queued callbacks before detaching managed event handlers.
+        _binding = null;
         // 第26项：原生保存/清空冲突或恢复默认确认窗关闭后，解除键盘清空的弹窗防穿透闸。
         global::WkAccess.A11yMod.NativeKeySettings.NotifyDialogClosed();
         _boundPageId = -1;
@@ -283,11 +301,62 @@ public static class ConfirmSpeaker
         Reset();
     }
 
+    // BackToMainMenu can begin loading before the confirm callback closes its page.
+    // Drop only this dialog's state, without looking up widgets in the outgoing world.
+    internal static void BeginLoading()
+    {
+        _checkAfterLoading |= _handling || _boundPageId >= 0 || HasConfirmPage();
+        if (!_checkAfterLoading) return;
+        ReleaseDialog();
+        ForgetConfirmPages();
+    }
+
+    static void ForgetConfirmPages()
+    {
+        GameState.RemovePageSilent(PageConfirm);
+        GameState.RemovePageSilent(PageConfirmThree);
+        GameState.RemovePageSilent(PageShaderConfirm);
+        GameState.RemovePageSilent(PageGMConfirm);
+    }
+
+    static bool HasConfirmPage() =>
+        GameState.IsPageOpen(PageConfirm) || GameState.IsPageOpen(PageConfirmThree) ||
+        GameState.IsPageOpen(PageShaderConfirm) || GameState.IsPageOpen(PageGMConfirm);
+
+    // A dialog may survive the transition or be constructed under the loading screen.
+    internal static void EndLoading()
+    {
+        if (!_checkAfterLoading && !_handling && _boundPageId < 0 && !HasConfirmPage()) return;
+        _checkAfterLoading = false;
+        var pages = GSG.UIMgr?.GetAllShowingPage();
+        if (pages == null) return;
+        var visible = new List<GSUIPage>();
+        foreach (var page in pages)
+        {
+            if (page == null || !IsConfirmPage(page.PageID) || !page.IsShowing.Value) continue;
+            visible.Add(page);
+        }
+        ForgetConfirmPages();
+        foreach (var page in visible) GameState.SetPageActive(page.PageID, true);
+        if (visible.Count == 0)
+        {
+            ReleaseDialog();
+            return;
+        }
+        if (_boundPage != null && visible.Contains(_boundPage))
+        {
+            if (_dialog == null) MaybeWatch();
+            return;
+        }
+        NotifyPageBuilt(visible[0]);
+    }
+
     static void UnbindDialogProps()
     {
         try { if (_titleProp != null && _hDialogText != null) _titleProp.OnValueChanged -= _hDialogText; } catch { }
         try { if (_infoProp != null && _hDialogText != null) _infoProp.OnValueChanged -= _hDialogText; } catch { }
         _binding = null;
+        _boundPage = null;
         _hDialogText = null;
         _titleProp = null;
         _infoProp = null;
@@ -304,6 +373,7 @@ public static class ConfirmSpeaker
     /// <summary>热重载/卸载：停轮询并让旧程序集闭嘴。</summary>
     public static void Stop()
     {
+        _checkAfterLoading = false;
         UnbindDialogProps();
         UnbindOptionButtons();
         _boundPageId = -1;
@@ -338,6 +408,7 @@ public static class ConfirmSpeaker
     /// （正常流程 IsKeepAlive=false，关一次就销毁换新实例）。</summary>
     static void MaybeWatch()
     {
+        if (SceneMonitor.LoadingLocked) return;
         var page = FindConfirmPage();
         if (page == null) return;
         if (ReferenceEquals(page, _dialog))
@@ -443,6 +514,7 @@ public static class ConfirmSpeaker
 
     static void Tick()
     {
+        if (SceneMonitor.LoadingLocked) { BeginLoading(); return; }
         // 2026-10-12 修：事件接管后这张表只为"念题面那一句 + 读不到时重试"活着——
         // 念出去了就撤表（决策 2026-09-30：选项切换由事件/焦点链路管，不再每 200ms 探）。
         // ⚠ 原来这里是无条件 <c>StopTimer()</c>：题面还没读到（构造后文本晚绑）时第一拍就把表杀了，
@@ -715,8 +787,8 @@ public static class ConfirmSpeaker
     {
         try
         {
-            if (page == null || widget == null) return;
-            if (!IsConfirmPage(page.PageID)) return;
+            if (page == null || widget == null || SceneMonitor.LoadingLocked) return;
+            if (!IsConfirmPage(page.PageID) || !page.IsShowing.Value) return;
             var dlg = _dialog ?? FindConfirmPage();
             if (dlg == null || !ReferenceEquals(page, dlg)) return;   // 不是我们正在管的这一页实例
             _dialog = dlg;
@@ -945,9 +1017,9 @@ public static class ConfirmSpeaker
     {
         try
         {
-            if (!_handling) return;   // 本类没在管这个弹窗（读不到数据/不是那四页）→ 什么都不做
+            if (!_handling || SceneMonitor.LoadingLocked) return;
             var page = _dialog ?? FindConfirmPage();
-            if (page == null) return;
+            if (page == null || !page.IsShowing.Value) return;
             _dialog = page;
             int idx = gsid >= 0 && gsid == _gsid1 ? 0
                     : gsid >= 0 && gsid == _gsid2 ? 1
@@ -1024,7 +1096,7 @@ public static class ConfirmSpeaker
     /// <summary>找正在显示的确认弹窗实例（弹窗可能不在栈顶——掉落/教学弹窗会压在它上面，
     /// 与 <see cref="PopupSpeaker"/> / <see cref="GuidePopboxSpeaker"/> 同款 GetAllShowingPage 遍历）。
     /// 四个确认页都认（见页面 ID 区）。</summary>
-    static GSUIPage? FindConfirmPage()
+    static GSUIPage? FindConfirmPage(int? activatedId = null)
     {
         try
         {
@@ -1032,8 +1104,10 @@ public static class ConfirmSpeaker
             if (pages == null) return null;
             foreach (var p in pages)
             {
-                if (p == null) continue;
-                if (IsConfirmPage(p.PageID)) return p;
+                if (p == null || !IsConfirmPage(p.PageID)) continue;
+                if (activatedId.HasValue ? p.PageID != activatedId.Value :
+                    _boundPage != null && !ReferenceEquals(p, _boundPage)) continue;
+                if (p.IsShowing.Value) return p;
             }
         }
         catch { }
